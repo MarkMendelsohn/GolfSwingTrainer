@@ -1,0 +1,23 @@
+#include <zephyr/dt-bindings/pinctrl/nrf-pinctrl.h>
+
+&pinctrl {
+    golf_pwm_default: golf_pwm_default {
+        group1 {
+            psels = <NRF_PSEL(PWM_OUT0, 0, 3)>;
+        };
+    };
+
+    golf_pwm_sleep: golf_pwm_sleep {
+        group1 {
+            psels = <NRF_PSEL(PWM_OUT0, 0, 3)>;
+            low-power-enable;
+        };
+    };
+};
+
+&pwm0 {
+    status = "okay";
+    pinctrl-0 = <&golf_pwm_default>;
+    pinctrl-1 = <&golf_pwm_sleep>;
+    pinctrl-names = "default", "sleep";
+};
