@@ -7,32 +7,60 @@
 #define PERIOD_NS        (1000000000U / CARRIER_FREQ_HZ)
 #define PULSE_NS         (PERIOD_NS / 2U)
 
+#define GAP_US           0U
+#define REPEAT_MS        1000U
+
+static const struct device *pwm =
+    DEVICE_DT_GET(DT_NODELABEL(pwm0));
+
+static int carrier_set(bool enabled)
+{
+    return pwm_set(pwm, 0, PERIOD_NS,
+                   enabled ? PULSE_NS : 0,
+                   PWM_POLARITY_NORMAL);
+}
+
 int main(void)
 {
-    const struct device *pwm = DEVICE_DT_GET(DT_NODELABEL(pwm0));
     int ret;
+    uint32_t gap_count = 0;
 
-    printk("Golf Swing Trainer TX V0.2 - Hardware PWM\n");
+    printk("\nGolf Swing Trainer TX V0.3\n");
+    printk("Carrier: %u Hz\n", CARRIER_FREQ_HZ);
+    printk("Gap duration: %u us (nominal)\n", GAP_US);
 
     if (!device_is_ready(pwm)) {
         printk("PWM device not ready\n");
         return -1;
     }
 
-    ret = pwm_set(pwm, 0, PERIOD_NS, PULSE_NS,
-                  PWM_POLARITY_NORMAL);
+    ret = carrier_set(true);
 
     if (ret != 0) {
         printk("PWM configuration failed: %d\n", ret);
         return ret;
     }
 
-    printk("Carrier frequency: %u Hz\n", CARRIER_FREQ_HZ);
-    printk("Period: %u ns\n", PERIOD_NS);
-    printk("Pulse width: %u ns\n", PULSE_NS);
-
     while (1) {
-        k_sleep(K_SECONDS(1));
+        k_msleep(REPEAT_MS);
+
+        ret = carrier_set(false);
+
+        if (ret != 0) {
+            printk("Carrier stop failed: %d\n", ret);
+            return ret;
+        }
+
+        k_busy_wait(GAP_US);
+
+        ret = carrier_set(true);
+
+        if (ret != 0) {
+            printk("Carrier restart failed: %d\n", ret);
+            return ret;
+        }
+
+        printk("Gap #%u generated\n", ++gap_count);
     }
 
     return 0;
