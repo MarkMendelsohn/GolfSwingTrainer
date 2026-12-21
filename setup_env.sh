@@ -21,3 +21,6 @@ echo "Toolchain: $NORDIC_TC"
 west --version
 python3 --version
 nrfutil --version
+
+# Use macOS Git instead of the Nordic bundled Git
+alias git='/usr/bin/git'
