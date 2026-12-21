@@ -1,0 +1,19 @@
+# Zephyr build artifacts
+build/
+build_*/
+build.log
+*.elf
+*.hex
+*.bin
+*.map
+
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+.venv/
+
+# Temporary files
+*.bak
+*.swp
