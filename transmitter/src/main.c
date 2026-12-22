@@ -6,26 +6,36 @@
 #include <hal/nrf_ppi.h>
 #include <hal/nrf_timer.h>
 
-#define TX_PIN           3
-#define GPIOTE_CHANNEL   0
-#define PPI_CHANNEL      0
+#define TX_PIN              3
+#define GPIOTE_CHANNEL      0
 
-#define TIMER_FREQ_HZ    16000000U
-#define CARRIER_FREQ_HZ  500000U
+#define PPI_CARRIER         0
+#define PPI_GAP_START       1
+#define PPI_GAP_END         2
+#define PPI_GROUP           0
+
+#define TIMER_FREQ_HZ       16000000U
+#define CARRIER_FREQ_HZ     500000U
+
+#define TICKS_PER_US        16U
 
 #define HALF_PERIOD_TICKS \
     (TIMER_FREQ_HZ / (2U * CARRIER_FREQ_HZ))
 
+#define GAP_US              100U
+#define REPEAT_US           1000000U
+
 static void carrier_init(void)
 {
-    /* Disable PPI during configuration. */
-    NRF_PPI->CHENCLR = (1UL << PPI_CHANNEL);
+    NRF_PPI->CHENCLR =
+        (1UL << PPI_CARRIER) |
+        (1UL << PPI_GAP_START) |
+        (1UL << PPI_GAP_END);
 
-    /* Configure transmitter output. */
     nrf_gpio_cfg_output(TX_PIN);
     nrf_gpio_pin_clear(TX_PIN);
 
-    /* Configure GPIOTE hardware toggle task. */
+    /* GPIOTE hardware output. */
     NRF_GPIOTE->CONFIG[GPIOTE_CHANNEL] =
         (GPIOTE_CONFIG_MODE_Task
             << GPIOTE_CONFIG_MODE_Pos) |
@@ -36,7 +46,7 @@ static void carrier_init(void)
         (GPIOTE_CONFIG_OUTINIT_Low
             << GPIOTE_CONFIG_OUTINIT_Pos);
 
-    /* Configure TIMER1. */
+    /* TIMER1: continuous carrier timebase. */
     NRF_TIMER1->TASKS_STOP = 1;
     NRF_TIMER1->MODE = TIMER_MODE_MODE_Timer;
     NRF_TIMER1->BITMODE = TIMER_BITMODE_BITMODE_32Bit;
@@ -46,33 +56,85 @@ static void carrier_init(void)
     NRF_TIMER1->CC[0] = HALF_PERIOD_TICKS;
     NRF_TIMER1->EVENTS_COMPARE[0] = 0;
 
-    /* Automatically clear timer on compare. */
     NRF_TIMER1->SHORTS =
         TIMER_SHORTS_COMPARE0_CLEAR_Msk;
 
-    /* Route timer compare event to GPIOTE toggle. */
-    NRF_PPI->CH[PPI_CHANNEL].EEP =
+    /* PPI: carrier timer to GPIO toggle. */
+    NRF_PPI->CH[PPI_CARRIER].EEP =
         (uint32_t)&NRF_TIMER1->EVENTS_COMPARE[0];
 
-    NRF_PPI->CH[PPI_CHANNEL].TEP =
+    NRF_PPI->CH[PPI_CARRIER].TEP =
         (uint32_t)&NRF_GPIOTE->TASKS_OUT[GPIOTE_CHANNEL];
 
-    /* Enable PPI and start carrier. */
-    NRF_PPI->CHENSET = (1UL << PPI_CHANNEL);
-    NRF_TIMER1->TASKS_START = 1;
+    /* Place carrier PPI channel in group 0. */
+    NRF_PPI->CHG[PPI_GROUP] =
+        (1UL << PPI_CARRIER);
+}
+
+static void gap_timer_init(void)
+{
+    /* TIMER2: periodic interruption generator. */
+    NRF_TIMER2->TASKS_STOP = 1;
+    NRF_TIMER2->MODE = TIMER_MODE_MODE_Timer;
+    NRF_TIMER2->BITMODE = TIMER_BITMODE_BITMODE_32Bit;
+    NRF_TIMER2->PRESCALER = 0;
+    NRF_TIMER2->TASKS_CLEAR = 1;
+
+    /* Start interruption halfway through cycle. */
+    NRF_TIMER2->CC[0] =
+        (REPEAT_US / 2U) * TICKS_PER_US;
+
+    /* End interruption GAP_US later. */
+    NRF_TIMER2->CC[1] =
+        NRF_TIMER2->CC[0] +
+        (GAP_US * TICKS_PER_US);
+
+    /* Repeat once per second. */
+    NRF_TIMER2->CC[2] =
+        REPEAT_US * TICKS_PER_US;
+
+    NRF_TIMER2->EVENTS_COMPARE[0] = 0;
+    NRF_TIMER2->EVENTS_COMPARE[1] = 0;
+    NRF_TIMER2->EVENTS_COMPARE[2] = 0;
+
+    NRF_TIMER2->SHORTS =
+        TIMER_SHORTS_COMPARE2_CLEAR_Msk;
+
+    /* Gap start: disable carrier PPI group. */
+    NRF_PPI->CH[PPI_GAP_START].EEP =
+        (uint32_t)&NRF_TIMER2->EVENTS_COMPARE[0];
+
+    NRF_PPI->CH[PPI_GAP_START].TEP =
+        (uint32_t)&NRF_PPI->TASKS_CHG[PPI_GROUP].DIS;
+
+    /* Gap end: enable carrier PPI group. */
+    NRF_PPI->CH[PPI_GAP_END].EEP =
+        (uint32_t)&NRF_TIMER2->EVENTS_COMPARE[1];
+
+    NRF_PPI->CH[PPI_GAP_END].TEP =
+        (uint32_t)&NRF_PPI->TASKS_CHG[PPI_GROUP].EN;
 }
 
 int main(void)
 {
-    printk("\nGolf Swing Trainer TX V0.4\n");
-    printk("Hardware TIMER/PPI/GPIOTE carrier\n");
-    printk("Output: P0.03\n");
+    printk("\nGolf Swing Trainer TX V0.5\n");
+    printk("Hardware-controlled carrier interruptions\n");
     printk("Carrier: %u Hz\n", CARRIER_FREQ_HZ);
-    printk("Half-period ticks: %u\n", HALF_PERIOD_TICKS);
+    printk("Programmed gap: %u us\n", GAP_US);
+    printk("Repeat interval: %u us\n", REPEAT_US);
 
     carrier_init();
+    gap_timer_init();
 
-    printk("Hardware carrier running\n");
+    NRF_PPI->CHENSET =
+        (1UL << PPI_CARRIER) |
+        (1UL << PPI_GAP_START) |
+        (1UL << PPI_GAP_END);
+
+    NRF_TIMER1->TASKS_START = 1;
+    NRF_TIMER2->TASKS_START = 1;
+
+    printk("Hardware interruption generator running\n");
 
     while (1) {
         k_sleep(K_SECONDS(1));
