@@ -26,7 +26,11 @@
 
 #define RX_LOWER_PIN      12 
 #define GPIOTE_LOWER       1
-#define PPI_LOWER_COUNT    4
+
+#define PPI_LOWER_EDGE       4
+#define PPI_LOWER_TIMESTAMP  5
+#define PPI_LOWER_RESTORE    6
+#define PPI_LOWER_GROUP      1
 
 static void timestamp_init(void)
 {
@@ -156,9 +160,12 @@ static bool restoration_pending(void)
             (1UL << PPI_RESTORE_CHANNEL)) != 0;
 }
 
-static void lower_counter_init(void)
+static void lower_detector_init(void)
 {
-    NRF_PPI->CHENCLR = (1UL << PPI_LOWER_COUNT);
+    NRF_PPI->CHENCLR =
+        (1UL << PPI_LOWER_EDGE) |
+        (1UL << PPI_LOWER_TIMESTAMP) |
+        (1UL << PPI_LOWER_RESTORE);
 
     nrf_gpio_cfg_input(RX_LOWER_PIN,
                        NRF_GPIO_PIN_PULLDOWN);
@@ -173,28 +180,58 @@ static void lower_counter_init(void)
 
     NRF_GPIOTE->EVENTS_IN[GPIOTE_LOWER] = 0;
 
+    /* Missing-pulse watchdog */
+
     NRF_TIMER4->TASKS_STOP = 1;
-    NRF_TIMER4->MODE = TIMER_MODE_MODE_Counter;
+    NRF_TIMER4->MODE = TIMER_MODE_MODE_Timer;
     NRF_TIMER4->BITMODE = TIMER_BITMODE_BITMODE_32Bit;
+    NRF_TIMER4->PRESCALER = 0;
     NRF_TIMER4->SHORTS = 0;
     NRF_TIMER4->TASKS_CLEAR = 1;
+    NRF_TIMER4->CC[0] = GAP_THRESHOLD_TICKS;
+    NRF_TIMER4->EVENTS_COMPARE[0] = 0;
 
-    NRF_PPI->CH[PPI_LOWER_COUNT].EEP =
+    /* Incoming carrier resets watchdog */
+
+    NRF_PPI->CH[PPI_LOWER_EDGE].EEP =
         (uint32_t)&NRF_GPIOTE->EVENTS_IN[GPIOTE_LOWER];
 
-    NRF_PPI->CH[PPI_LOWER_COUNT].TEP =
-        (uint32_t)&NRF_TIMER4->TASKS_COUNT;
+    NRF_PPI->CH[PPI_LOWER_EDGE].TEP =
+        (uint32_t)&NRF_TIMER4->TASKS_CLEAR;
+
+    /* Missing carrier captures interruption time */
+
+    NRF_PPI->CH[PPI_LOWER_TIMESTAMP].EEP =
+        (uint32_t)&NRF_TIMER4->EVENTS_COMPARE[0];
+
+    NRF_PPI->CH[PPI_LOWER_TIMESTAMP].TEP =
+        (uint32_t)&NRF_TIMER3->TASKS_CAPTURE[2];
+
+    NRF_PPI->FORK[PPI_LOWER_TIMESTAMP].TEP =
+        (uint32_t)&NRF_PPI->TASKS_CHG[PPI_LOWER_GROUP].EN;
+
+    /* First returning edge captures restoration time */
+
+    NRF_PPI->CH[PPI_LOWER_RESTORE].EEP =
+        (uint32_t)&NRF_GPIOTE->EVENTS_IN[GPIOTE_LOWER];
+
+    NRF_PPI->CH[PPI_LOWER_RESTORE].TEP =
+        (uint32_t)&NRF_TIMER3->TASKS_CAPTURE[3];
+
+    NRF_PPI->FORK[PPI_LOWER_RESTORE].TEP =
+        (uint32_t)&NRF_PPI->TASKS_CHG[PPI_LOWER_GROUP].DIS;
+
+    NRF_PPI->CHG[PPI_LOWER_GROUP] =
+        (1UL << PPI_LOWER_RESTORE);
+
+    NRF_PPI->CHENSET =
+        (1UL << PPI_LOWER_EDGE) |
+        (1UL << PPI_LOWER_TIMESTAMP);
 
     NRF_TIMER4->TASKS_START = 1;
-
-    NRF_PPI->CHENSET = (1UL << PPI_LOWER_COUNT);
 }
 
-static uint32_t lower_count(void)
-{
-    NRF_TIMER4->TASKS_CAPTURE[0] = 1;
-    return NRF_TIMER4->CC[0];
-}
+
 
 int main(void)
 {
@@ -212,9 +249,7 @@ int main(void)
 	timestamp_init();
 	restoration_init();
 	gap_detector_init();
-	lower_counter_init();
-
-	uint32_t previous_lower_count = lower_count();
+	lower_detector_init();
 
 	uint32_t previous_timestamp = 0;
 
@@ -230,14 +265,18 @@ int main(void)
 	        {
 	            continue;
 	        }
+
+			uint32_t lower_start = NRF_TIMER3->CC[2];
+			uint32_t lower_end = NRF_TIMER3->CC[3];
+
+			uint32_t lower_duration = lower_end - lower_start;
+
+			int32_t channel_skew =
+    			(int32_t)(lower_start - NRF_TIMER3->CC[0]);
+
+			printk("Lower: Duration: %u ticks, Skew: %d ticks\n",
+       			lower_duration, channel_skew);
 	
-			uint32_t lower = lower_count();
-
-			printk("Lower carrier: %u pulses\n",
-       			lower - previous_lower_count);
-
-			previous_lower_count = lower;
-
 	        uint32_t timestamp = NRF_TIMER3->CC[0];
 	        uint32_t restored = NRF_TIMER3->CC[1];
 	        uint32_t delta = timestamp - previous_timestamp;

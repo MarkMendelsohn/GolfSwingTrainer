@@ -73,8 +73,9 @@ static void carrier_init(void)
         (uint32_t)&NRF_GPIOTE->TASKS_OUT[GPIOTE_CHANNEL];
 
     /* Place carrier PPI channel in group 0. */
-    NRF_PPI->CHG[PPI_GROUP] =
-        (1UL << PPI_CARRIER);
+	NRF_PPI->CHG[PPI_GROUP] =
+    (1UL << PPI_CARRIER) |
+    (1UL << PPI_LOWER_CARRIER);
 }
 
 static void gap_timer_init(void)
