@@ -27,6 +27,10 @@
 #define GAP_US 				1000U
 #define REPEAT_US           1000000U
 
+#define TX_LOWER_PIN      	11 
+#define GPIOTE_LOWER       1
+#define PPI_LOWER_CARRIER  3
+
 static void carrier_init(void)
 {
     NRF_PPI->CHENCLR =
@@ -130,6 +134,32 @@ static void hfclk_init(void)
            (unsigned int)NRF_CLOCK->HFCLKSTAT);
 }
 
+static void lower_carrier_init(void)
+{
+    NRF_PPI->CHENCLR = (1UL << PPI_LOWER_CARRIER);
+
+    nrf_gpio_cfg_output(TX_LOWER_PIN);
+    nrf_gpio_pin_clear(TX_LOWER_PIN);
+
+    NRF_GPIOTE->CONFIG[GPIOTE_LOWER] =
+        (GPIOTE_CONFIG_MODE_Task
+            << GPIOTE_CONFIG_MODE_Pos) |
+        (TX_LOWER_PIN
+            << GPIOTE_CONFIG_PSEL_Pos) |
+        (GPIOTE_CONFIG_POLARITY_Toggle
+            << GPIOTE_CONFIG_POLARITY_Pos) |
+        (GPIOTE_CONFIG_OUTINIT_Low
+            << GPIOTE_CONFIG_OUTINIT_Pos);
+
+    NRF_PPI->CH[PPI_LOWER_CARRIER].EEP =
+        (uint32_t)&NRF_TIMER1->EVENTS_COMPARE[0];
+
+    NRF_PPI->CH[PPI_LOWER_CARRIER].TEP =
+        (uint32_t)&NRF_GPIOTE->TASKS_OUT[GPIOTE_LOWER];
+
+    NRF_PPI->CHENSET = (1UL << PPI_LOWER_CARRIER);
+}
+
 int main(void)
 {
 	hfclk_init();
@@ -141,6 +171,7 @@ int main(void)
     printk("Repeat interval: %u us\n", REPEAT_US);
 
     carrier_init();
+	lower_carrier_init();
     gap_timer_init();
 
     NRF_PPI->CHENSET =
