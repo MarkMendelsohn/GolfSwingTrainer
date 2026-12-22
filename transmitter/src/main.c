@@ -24,7 +24,7 @@
 #define HALF_PERIOD_TICKS \
     (TIMER_FREQ_HZ / (2U * CARRIER_FREQ_HZ))
 
-#define GAP_US              100U
+#define GAP_US 				1000U
 #define REPEAT_US           1000000U
 
 static void carrier_init(void)

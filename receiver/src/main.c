@@ -21,6 +21,9 @@
 #define PPI_TIMESTAMP_CHANNEL 2
 #define TIMESTAMP_FREQ_HZ 16000000U
 
+#define PPI_RESTORE_CHANNEL 3
+#define PPI_RESTORE_GROUP 0
+
 static void timestamp_init(void)
 {
     NRF_PPI->CHENCLR = (1UL << PPI_TIMESTAMP_CHANNEL);
@@ -123,6 +126,32 @@ static void hfclk_init(void)
            (unsigned int)NRF_CLOCK->HFCLKSTAT);
 }
 
+static void restoration_init(void)
+{
+    NRF_PPI->CHENCLR = (1UL << PPI_RESTORE_CHANNEL);
+
+    NRF_PPI->CH[PPI_RESTORE_CHANNEL].EEP =
+        (uint32_t)&NRF_GPIOTE->EVENTS_IN[GPIOTE_CHANNEL];
+
+    NRF_PPI->CH[PPI_RESTORE_CHANNEL].TEP =
+        (uint32_t)&NRF_TIMER3->TASKS_CAPTURE[1];
+
+    NRF_PPI->FORK[PPI_RESTORE_CHANNEL].TEP =
+        (uint32_t)&NRF_PPI->TASKS_CHG[PPI_RESTORE_GROUP].DIS;
+
+    NRF_PPI->CHG[PPI_RESTORE_GROUP] =
+        (1UL << PPI_RESTORE_CHANNEL);
+
+    NRF_PPI->FORK[PPI_TIMESTAMP_CHANNEL].TEP =
+        (uint32_t)&NRF_PPI->TASKS_CHG[PPI_RESTORE_GROUP].EN;
+}
+
+static bool restoration_pending(void)
+{
+    return (NRF_PPI->CHEN &
+            (1UL << PPI_RESTORE_CHANNEL)) != 0;
+}
+
 int main(void)
 {
     uint32_t previous = 0;
@@ -137,10 +166,10 @@ int main(void)
     printk("Compare ticks: %u\n\n", GAP_THRESHOLD_TICKS);
 
 	timestamp_init();
+	restoration_init();
 	gap_detector_init();
 
 	uint32_t previous_timestamp = 0;
-
 
 	while (1)
 	{
@@ -150,14 +179,21 @@ int main(void)
 	
 	    if (current != previous)
 	    {
-	        uint32_t timestamp = NRF_TIMER3->CC[0];
-	        uint32_t delta = timestamp - previous_timestamp;
+	        if (restoration_pending())
+	        {
+	            continue;
+	        }
 	
-	        printk("Gap: %u, New: %u, Timestamp: %u, Delta: %u ticks\n",
+	        uint32_t timestamp = NRF_TIMER3->CC[0];
+	        uint32_t restored = NRF_TIMER3->CC[1];
+	        uint32_t delta = timestamp - previous_timestamp;
+	        uint32_t duration = restored - timestamp;
+	
+	        printk("Gap: %u, Delta: %u ticks, "
+	               "Duration: %u ticks\n",
 	               current,
-	               current - previous,
-	               timestamp,
-	               delta);
+	               delta,
+	               duration);
 	
 	        previous_timestamp = timestamp;
 	        previous = current;
