@@ -6,6 +6,8 @@
 #include <hal/nrf_ppi.h>
 #include <hal/nrf_timer.h>
 
+#include <hal/nrf_clock.h>
+
 #define RX_PIN             4
 #define GPIOTE_CHANNEL     0
 #define PPI_EDGE_CHANNEL   0
@@ -15,6 +17,31 @@
 #define GAP_THRESHOLD_US   8U
 #define GAP_THRESHOLD_TICKS \
     ((TIMER_FREQ_HZ / 1000000U) * GAP_THRESHOLD_US)
+
+#define PPI_TIMESTAMP_CHANNEL 2
+#define TIMESTAMP_FREQ_HZ 16000000U
+
+static void timestamp_init(void)
+{
+    NRF_PPI->CHENCLR = (1UL << PPI_TIMESTAMP_CHANNEL);
+
+    NRF_TIMER3->TASKS_STOP = 1;
+    NRF_TIMER3->MODE = TIMER_MODE_MODE_Timer;
+    NRF_TIMER3->BITMODE = TIMER_BITMODE_BITMODE_32Bit;
+    NRF_TIMER3->PRESCALER = 0;
+    NRF_TIMER3->SHORTS = 0;
+    NRF_TIMER3->TASKS_CLEAR = 1;
+
+    NRF_PPI->CH[PPI_TIMESTAMP_CHANNEL].EEP =
+        (uint32_t)&NRF_TIMER1->EVENTS_COMPARE[0];
+
+    NRF_PPI->CH[PPI_TIMESTAMP_CHANNEL].TEP =
+        (uint32_t)&NRF_TIMER3->TASKS_CAPTURE[0];
+
+    NRF_TIMER3->TASKS_START = 1;
+
+    NRF_PPI->CHENSET = (1UL << PPI_TIMESTAMP_CHANNEL);
+}
 
 static void gap_detector_init(void)
 {
@@ -83,10 +110,25 @@ static uint32_t gap_count(void)
     return NRF_TIMER2->CC[0];
 }
 
+static void hfclk_init(void)
+{
+    NRF_CLOCK->EVENTS_HFCLKSTARTED = 0;
+    NRF_CLOCK->TASKS_HFCLKSTART = 1;
+
+    while (NRF_CLOCK->EVENTS_HFCLKSTARTED == 0)
+    {
+    }
+
+    printk("HFCLKSTAT: 0x%08x\n",
+           (unsigned int)NRF_CLOCK->HFCLKSTAT);
+}
+
 int main(void)
 {
     uint32_t previous = 0;
     uint32_t current;
+
+	hfclk_init();
 
     printk("\nGolf Swing Trainer RX V0.2\n");
     printk("Hardware missing-pulse detector\n");
@@ -94,20 +136,33 @@ int main(void)
     printk("Gap threshold: %u us\n", GAP_THRESHOLD_US);
     printk("Compare ticks: %u\n\n", GAP_THRESHOLD_TICKS);
 
-    gap_detector_init();
+	timestamp_init();
+	gap_detector_init();
 
-    while (1) {
-        k_msleep(100);
+	uint32_t previous_timestamp = 0;
 
-        current = gap_count();
 
-        if (current != previous) {
-            printk("Gap detected! Total: %u, New: %u\n",
-                   current, current - previous);
-
-            previous = current;
-        }
-    }
+	while (1)
+	{
+	    k_msleep(100);
+	
+	    current = gap_count();
+	
+	    if (current != previous)
+	    {
+	        uint32_t timestamp = NRF_TIMER3->CC[0];
+	        uint32_t delta = timestamp - previous_timestamp;
+	
+	        printk("Gap: %u, New: %u, Timestamp: %u, Delta: %u ticks\n",
+	               current,
+	               current - previous,
+	               timestamp,
+	               delta);
+	
+	        previous_timestamp = timestamp;
+	        previous = current;
+	    }
+	}
 
     return 0;
 }

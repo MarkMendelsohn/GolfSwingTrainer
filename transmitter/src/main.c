@@ -6,6 +6,8 @@
 #include <hal/nrf_ppi.h>
 #include <hal/nrf_timer.h>
 
+#include <hal/nrf_clock.h>
+
 #define TX_PIN              3
 #define GPIOTE_CHANNEL      0
 
@@ -115,8 +117,23 @@ static void gap_timer_init(void)
         (uint32_t)&NRF_PPI->TASKS_CHG[PPI_GROUP].EN;
 }
 
+static void hfclk_init(void)
+{
+    NRF_CLOCK->EVENTS_HFCLKSTARTED = 0;
+    NRF_CLOCK->TASKS_HFCLKSTART = 1;
+
+    while (NRF_CLOCK->EVENTS_HFCLKSTARTED == 0)
+    {
+    }
+
+    printk("HFCLKSTAT: 0x%08x\n",
+           (unsigned int)NRF_CLOCK->HFCLKSTAT);
+}
+
 int main(void)
 {
+	hfclk_init();
+
     printk("\nGolf Swing Trainer TX V0.5\n");
     printk("Hardware-controlled carrier interruptions\n");
     printk("Carrier: %u Hz\n", CARRIER_FREQ_HZ);
