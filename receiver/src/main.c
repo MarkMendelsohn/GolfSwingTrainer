@@ -8,6 +8,9 @@
 
 #include <hal/nrf_clock.h>
 
+#include <zephyr/irq.h>
+#include <hal/nrf_egu.h>
+
 #define RX_PIN             4
 #define GPIOTE_CHANNEL     0
 #define PPI_EDGE_CHANNEL   0
@@ -31,6 +34,36 @@
 #define PPI_LOWER_TIMESTAMP  5
 #define PPI_LOWER_RESTORE    6
 #define PPI_LOWER_GROUP      1
+
+#define BEAM_EGU          NRF_EGU3
+#define BEAM_EGU_IRQ      SWI3_EGU3_IRQn
+
+#define EGU_UPPER_EVENT   0
+#define EGU_LOWER_EVENT   1
+
+#define PPI_UPPER_EGU  7
+#define PPI_LOWER_EGU  8
+
+#define BEAM_UPPER 0U
+#define BEAM_LOWER 1U
+#define EVENT_BUFFER_SIZE 32U
+
+typedef struct
+{
+    uint32_t start_ticks;
+    uint32_t end_ticks;
+    uint32_t beam;
+} beam_event_t;
+
+K_MSGQ_DEFINE(beam_event_queue,
+              sizeof(beam_event_t),
+              EVENT_BUFFER_SIZE,
+              4);
+
+static volatile uint32_t dropped_events;
+
+static volatile uint32_t upper_irq_count;
+static volatile uint32_t lower_irq_count;
 
 static void timestamp_init(void)
 {
@@ -231,13 +264,102 @@ static void lower_detector_init(void)
     NRF_TIMER4->TASKS_START = 1;
 }
 
+static void beam_event_store(uint32_t beam,
+                             uint32_t start,
+                             uint32_t end)
+{
+    beam_event_t event = {
+        .start_ticks = start,
+        .end_ticks = end,
+        .beam = beam
+    };
 
+    if (k_msgq_put(&beam_event_queue,
+                   &event, K_NO_WAIT) != 0)
+    {
+        dropped_events++;
+    }
+}
+
+static void beam_egu_isr(const void *arg)
+{
+    ARG_UNUSED(arg);
+
+    if (BEAM_EGU->EVENTS_TRIGGERED[EGU_UPPER_EVENT])
+    {
+        BEAM_EGU->EVENTS_TRIGGERED[EGU_UPPER_EVENT] = 0;
+
+        beam_event_store(
+            BEAM_UPPER,
+            NRF_TIMER3->CC[0],
+            NRF_TIMER3->CC[1]);
+
+        upper_irq_count++;
+    }
+
+    if (BEAM_EGU->EVENTS_TRIGGERED[EGU_LOWER_EVENT])
+    {
+        BEAM_EGU->EVENTS_TRIGGERED[EGU_LOWER_EVENT] = 0;
+
+        beam_event_store(
+            BEAM_LOWER,
+            NRF_TIMER3->CC[2],
+            NRF_TIMER3->CC[3]);
+
+        lower_irq_count++;
+    }
+}
+
+static void beam_egu_init(void)
+{
+    BEAM_EGU->INTENCLR = 0xFFFFFFFFUL;
+
+    BEAM_EGU->EVENTS_TRIGGERED[EGU_UPPER_EVENT] = 0;
+    BEAM_EGU->EVENTS_TRIGGERED[EGU_LOWER_EVENT] = 0;
+
+    IRQ_CONNECT(BEAM_EGU_IRQ, 3,
+                beam_egu_isr, NULL, 0);
+
+    BEAM_EGU->INTENSET =
+        (1UL << EGU_UPPER_EVENT) |
+        (1UL << EGU_LOWER_EVENT);
+
+    irq_enable(BEAM_EGU_IRQ);
+}
+
+static void beam_egu_ppi_init(void)
+{
+    NRF_PPI->CHENCLR =
+        (1UL << PPI_UPPER_EGU) |
+        (1UL << PPI_LOWER_EGU);
+
+    /* Upper beam restoration */
+
+    NRF_PPI->CH[PPI_UPPER_EGU].EEP =
+        (uint32_t)&NRF_GPIOTE->EVENTS_IN[GPIOTE_CHANNEL];
+
+    NRF_PPI->CH[PPI_UPPER_EGU].TEP =
+        (uint32_t)&BEAM_EGU->TASKS_TRIGGER[EGU_UPPER_EVENT];
+
+    NRF_PPI->CHG[PPI_RESTORE_GROUP] =
+        (1UL << PPI_RESTORE_CHANNEL) |
+        (1UL << PPI_UPPER_EGU);
+
+    /* Lower beam restoration */
+
+    NRF_PPI->CH[PPI_LOWER_EGU].EEP =
+        (uint32_t)&NRF_GPIOTE->EVENTS_IN[GPIOTE_LOWER];
+
+    NRF_PPI->CH[PPI_LOWER_EGU].TEP =
+        (uint32_t)&BEAM_EGU->TASKS_TRIGGER[EGU_LOWER_EVENT];
+
+    NRF_PPI->CHG[PPI_LOWER_GROUP] =
+        (1UL << PPI_LOWER_RESTORE) |
+        (1UL << PPI_LOWER_EGU);
+}
 
 int main(void)
 {
-    uint32_t previous = 0;
-    uint32_t current;
-
 	hfclk_init();
 
     printk("\nGolf Swing Trainer RX V0.2\n");
@@ -248,48 +370,37 @@ int main(void)
 
 	timestamp_init();
 	restoration_init();
-	gap_detector_init();
+	beam_egu_init();
 	lower_detector_init();
+	beam_egu_ppi_init();
+	gap_detector_init();
 
-	uint32_t previous_timestamp = 0;
+	BEAM_EGU->TASKS_TRIGGER[EGU_UPPER_EVENT] = 1;
+	BEAM_EGU->TASKS_TRIGGER[EGU_LOWER_EVENT] = 1;
+
+	k_msleep(10);
+
+	printk("EGU test: Upper=%u, Lower=%u\n",
+      upper_irq_count, lower_irq_count);
+
+	beam_event_t event;
 
 	while (1)
 	{
-	    k_msleep(100);
-	
-	    current = gap_count();
-	
-	    if (current != previous)
+	    if (k_msgq_get(&beam_event_queue,
+	                   &event, K_FOREVER) == 0)
 	    {
-	        if (restoration_pending())
-	        {
-	            continue;
-	        }
-
-			uint32_t lower_start = NRF_TIMER3->CC[2];
-			uint32_t lower_end = NRF_TIMER3->CC[3];
-
-			uint32_t lower_duration = lower_end - lower_start;
-
-			int32_t channel_skew =
-    			(int32_t)(lower_start - NRF_TIMER3->CC[0]);
-
-			printk("Lower: Duration: %u ticks, Skew: %d ticks\n",
-       			lower_duration, channel_skew);
+	        uint32_t duration =
+	            event.end_ticks - event.start_ticks;
 	
-	        uint32_t timestamp = NRF_TIMER3->CC[0];
-	        uint32_t restored = NRF_TIMER3->CC[1];
-	        uint32_t delta = timestamp - previous_timestamp;
-	        uint32_t duration = restored - timestamp;
-	
-	        printk("Gap: %u, Delta: %u ticks, "
-	               "Duration: %u ticks\n",
-	               current,
-	               delta,
-	               duration);
-	
-	        previous_timestamp = timestamp;
-	        previous = current;
+	        printk("%s: Start=%u, End=%u, "
+	               "Duration=%u ticks, Dropped=%u\n",
+	               event.beam == BEAM_UPPER ?
+	                   "UPPER" : "LOWER",
+	               event.start_ticks,
+	               event.end_ticks,
+	               duration,
+	               dropped_events);
 	    }
 	}
 
